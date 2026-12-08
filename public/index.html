@@ -36,16 +36,16 @@
 
       <form id="form-setup-create" class="stack">
         <label class="field">
-          <span>设置高强度主密码（至少 10 位，可生成 10 词随机短语）</span>
+          <span>设置高强度主密码（至少 8 位，可生成 10 词随机短语）</span>
           <div class="input-row">
-            <input id="setup-pw" type="password" autocomplete="new-password" minlength="10" required placeholder="请设置唯一主密码，务必牢记">
+            <input id="setup-pw" type="password" autocomplete="new-password" minlength="8" required placeholder="请设置唯一主密码，务必牢记">
             <button id="btn-setup-toggle-pw" type="button" class="btn btn-ghost">显示</button>
             <button id="btn-setup-gen-pw" type="button" class="btn btn-secondary">生成短语</button>
           </div>
         </label>
         <label class="field">
           <span>确认主密码</span>
-          <input id="setup-pw-confirm" type="password" autocomplete="new-password" minlength="10" required placeholder="再次输入主密码">
+          <input id="setup-pw-confirm" type="password" autocomplete="new-password" minlength="8" required placeholder="再次输入主密码">
         </label>
         <div class="notice">
           主密码绝不上传且无法找回。建议创建后立即配置 GitHub Private 仓库同步，并将 GitHub 登录凭证与 2FA 恢复码做一份离线纸质备份以防死锁。
@@ -467,12 +467,12 @@
             </label>
             <div class="grid-2">
               <label class="field">
-                <span>新主密码（至少 10 位）</span>
-                <input id="cp-new" type="password" autocomplete="new-password" minlength="10" required>
+                <span>新主密码（至少 8 位）</span>
+                <input id="cp-new" type="password" autocomplete="new-password" minlength="8" required>
               </label>
               <label class="field">
                 <span>确认新主密码</span>
-                <input id="cp-confirm" type="password" autocomplete="new-password" minlength="10" required>
+                <input id="cp-confirm" type="password" autocomplete="new-password" minlength="8" required>
               </label>
             </div>
             <label class="checkbox-inline">

@@ -240,8 +240,8 @@ export function decryptBlob(dek, blobId, encryptedBuffer) {
 }
 
 export function validateMasterPassword(password) {
-  if (typeof password !== 'string' || password.length < 10) {
-    throw new KeyMError('主密码至少需要 10 个字符（建议使用随机生成的主密码或短语）');
+  if (typeof password !== 'string' || password.length < 8) {
+    throw new KeyMError('主密码至少需要 8 个字符（建议使用随机生成的主密码或短语）');
   }
   if (password.length > 512) {
     throw new KeyMError('主密码长度不能超过 512 个字符');
