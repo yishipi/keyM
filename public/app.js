@@ -266,7 +266,7 @@ function bindEvents() {
   document.addEventListener("keydown", recordActivity);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) void pollStatus(); });
   bindItemEvents(renderTopBar);
-  bindSettingsEvents({ renderTopBar, refreshStatus, renderItems: () => { renderSidebar(); renderDetail(); } });
+  bindSettingsEvents({ renderTopBar, refreshStatus, renderSidebar, renderItems: () => { renderSidebar(); renderDetail(); } });
 }
 
 sessionEvents.onLocked = showLocked;

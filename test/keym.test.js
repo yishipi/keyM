@@ -860,7 +860,10 @@ test('Chrome / Edge 密码 CSV 导入：RFC4180 边界、去重、单事务落�
   assert.equal(firstRes.status, 200);
   const first = await firstRes.json();
   assert.equal(first.imported, 2);
-  assert.equal(first.skippedDuplicates, 1);
+  assert.equal(first.skippedDuplicates, 0);
+  assert.equal(first.skippedNoteConflicts, 1);
+  assert.equal(first.skippedInvalid, 0);
+  assert.deepEqual(first.issues.map(({ line, code }) => [line, code]), [[5, 'note_conflict']]);
   assert.equal(first.skippedEmpty, 1);
 
   const githubItem = first.items.find(i => i.title === 'GitHub, Main');
@@ -874,10 +877,109 @@ test('Chrome / Edge 密码 CSV 导入：RFC4180 边界、去重、单事务落�
   const secondRes = await post('/api/items/import-chrome', { csvText: csv, tag: 'Chrome' });
   const second = await secondRes.json();
   assert.equal(second.imported, 0);
-  assert.equal(second.skippedDuplicates, 3);
+  assert.equal(second.skippedDuplicates, 2);
+  assert.equal(second.skippedNoteConflicts, 1);
 
   // 4. 锁定后重新解锁，确认批量事务已完整持久化
   await post('/api/vault/lock', {});
   const unlockRes = await (await post('/api/vault/unlock', { masterPassword: 'ChromeImportPass!2026' })).json();
   assert.equal(unlockRes.items.length, 2);
+  assert.equal(unlockRes.items.find(item => item.id === githubItem.id).fields.notes, githubItem.fields.notes);
+
+  const header = 'name,url,username,password,note\r\n';
+  const credentialUrl = 'https://example.invalid/' + 'a'.repeat(1100);
+  const spaced = ' ' + 'u'.repeat(340) + ' ';
+  const exactRows = ['clean,' + credentialUrl + ',' + spaced.trim() + ',pw,', 'spaced,' + credentialUrl + ',' + spaced + ',pw,'];
+  const exact = await post('/api/items/import-chrome', { csvText: header + exactRows.join('\r\n') });
+  assert.equal(exact.status, 200);
+  const exactResult = await exact.json();
+  assert.equal(exactResult.imported, 2);
+  const stored = exactResult.items.find(item => item.title === 'spaced');
+  assert.equal(stored.fields.username, spaced);
+  assert.equal(stored.fields.url, credentialUrl);
+
+  const escapedPassword = '\\'.repeat(940);
+  const escapedNote = '\\'.repeat(900);
+  const row = 'escaped,https://escapes.invalid/,fixture,' + escapedPassword + ',' + escapedNote + '\r\n';
+  const csvText = header + row.repeat(2000);
+  assert.ok(Buffer.byteLength(csvText) < 4 * 1024 * 1024);
+  assert.ok(Buffer.byteLength(JSON.stringify({ csvText })) > 5 * 1024 * 1024);
+  const large = await post('/api/items/import-chrome', { csvText });
+  assert.equal(large.status, 200);
+  const largeResult = await large.json();
+  assert.equal(largeResult.imported, 1);
+  assert.equal(largeResult.skippedDuplicates, 1999);
+  assert.equal(largeResult.items.find(item => item.title === 'escaped').fields.password, escapedPassword);
+});
+
+test('Chrome CSV 保留凭据原值，逐行报告缺列、空密码及超限字段', async () => {
+  const { MAX_CHROME_CSV_BYTES, parseChromePasswordsCsv } = await import('../src/chrome-import.js');
+  const header = 'name,url,username,password,note\r\n';
+  const url = 'https://long-url.invalid/' + 'a'.repeat(1100);
+  const username = ' ' + 'u'.repeat(340) + ' ';
+  const password = ' p with spacing ';
+  const result = parseChromePasswordsCsv(header + [
+    'valid,' + url + ',' + username + ',' + password + ',"first line\r\nsecond line"',
+    'missing-password,https://missing.invalid/,login',
+    'empty-password,https://empty.invalid/,login,,note',
+    'long-password,https://oversize.invalid/,login,' + 'p'.repeat(2001) + ',',
+    'empty-url,,login,password,',
+    'extra-column,https://extra.invalid/,login,password,note,extra',
+    'long-note,https://note.invalid/,login,password,' + 'a'.repeat(20001),
+    ',,,,'
+  ].join('\r\n'));
+  assert.equal(result.records.length, 1);
+  assert.equal(result.records[0].line, 2);
+  assert.deepEqual(result.records[0].fields, { url, username, password, notes: 'first line\r\nsecond line', totpSecret: '' });
+  assert.equal(result.totalRows, 8);
+  assert.equal(result.skippedEmpty, 1);
+  assert.deepEqual(result.issues.map(issue => issue.line), [4, 5, 6, 7, 8, 9]);
+  assert.match(result.issues[0].reason, /列数/);
+  assert.match(result.issues[1].reason, /密码为空/);
+  assert.match(result.issues[2].reason, /密码超过/);
+  assert.match(result.issues[3].reason, /网址为空/);
+  assert.match(result.issues[5].reason, /备注超过/);
+
+  const invalidQuotes = header + 'name,https://example.invalid/,login,"password"tail,';
+  assert.throws(() => parseChromePasswordsCsv(invalidQuotes), {
+    code: 'invalid_csv', message: /第 2 行/
+  });
+  const tooLarge = header + 'a,https://example.invalid/,u,p,' + '界'.repeat(Math.ceil(MAX_CHROME_CSV_BYTES / 3));
+  assert.ok(tooLarge.length < MAX_CHROME_CSV_BYTES);
+  assert.throws(() => parseChromePasswordsCsv(tooLarge), { code: 'csv_too_large', status: 413 });
+});
+
+
+test('重新导入经过 textarea 保存的 Windows 备注时按换行等价判重', async t => {
+  const root = await makeTempDir('keym-csv-note-eol-');
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const vault = new VaultManager(root, { kdfOptions: FAST_KDF });
+  await vault.initStorage();
+  await vault.createVault('CSV note line-ending fixture');
+
+  const header = 'name,url,username,password,note\r\n';
+  const row = note => 'Fixture,https://notes.invalid/,login,fixture-password,"' + note + '"\r\n';
+  const windowsCsv = header + row('first line\r\nsecond line');
+  const created = await vault.importChromeCsv(windowsCsv + row('first line\nsecond line'));
+  assert.equal(created.imported, 1);
+  assert.equal(created.skippedDuplicates, 1);
+  assert.equal(created.skippedNoteConflicts, 0);
+  const [original] = vault.listItems();
+  assert.equal(original.fields.notes, 'first line\r\nsecond line');
+
+  await vault.saveItem({
+    id: original.id, title: 'Renamed fixture', tags: original.tags,
+    fields: { ...original.fields, notes: 'first line\nsecond line' }
+  });
+  const repeated = await vault.importChromeCsv(windowsCsv + row('first line\rsecond line'));
+  assert.equal(repeated.imported, 0);
+  assert.equal(repeated.skippedDuplicates, 2);
+  assert.equal(repeated.skippedNoteConflicts, 0);
+  assert.deepEqual(repeated.issues, []);
+  assert.equal(vault.getItem(original.id).fields.notes, 'first line\nsecond line');
+
+  const changed = await vault.importChromeCsv(header + row('first line\r\nchanged line'));
+  assert.equal(changed.skippedNoteConflicts, 1);
+  assert.equal(vault.getItem(original.id).fields.notes, 'first line\nsecond line');
+  vault.lock();
 });

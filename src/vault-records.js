@@ -5,6 +5,7 @@ import { parseTotpInput } from './totp.js';
 
 export const ITEM_TYPES = Object.freeze(['password', 'ssh_key', 'recovery', 'note']);
 export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+export const PASSWORD_FIELD_LIMITS = Object.freeze({ url: 2048, username: 1000, password: 2000, notes: 20_000 });
 
 export const itemPath = id => 'items/' + id + '.enc';
 export const blobPath = id => 'blobs/' + id + '.enc';
@@ -61,11 +62,11 @@ function sanitizeFields(type, fields) {
     const totpSecret = text(fields.totpSecret, 'TOTP 密钥', { optional: true, max: 500 });
     if (totpSecret) parseTotpInput(totpSecret);
     return {
-      username: text(fields.username, '用户名', { optional: true, max: 300 }),
-      password: text(fields.password, '密码', { optional: true, max: 2000, trim: false }),
-      url: text(fields.url, '网址', { optional: true, max: 1000 }),
+      username: text(fields.username, '用户名', { optional: true, max: PASSWORD_FIELD_LIMITS.username, trim: false }),
+      password: text(fields.password, '密码', { optional: true, max: PASSWORD_FIELD_LIMITS.password, trim: false }),
+      url: text(fields.url, '网址', { optional: true, max: PASSWORD_FIELD_LIMITS.url, trim: false }),
       totpSecret,
-      notes: text(fields.notes, '备注', { optional: true, max: 20_000, trim: false })
+      notes: text(fields.notes, '备注', { optional: true, max: PASSWORD_FIELD_LIMITS.notes, trim: false })
     };
   }
   if (type === 'ssh_key') {

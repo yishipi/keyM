@@ -1,4 +1,4 @@
-import { $, api, showToast, state } from './api.js';
+import { $, api, getSessionSignal, showToast, state } from './api.js';
 
 /** Clears unsaved credentials in the settings and synchronization dialogs. */
 export function closeSettings() {
@@ -24,7 +24,7 @@ function resetRemotePasswordForm() {
 }
 
 /** Binds only synchronization and vault preference controls. */
-export function bindSettingsEvents({ renderTopBar, renderItems, refreshStatus }) {
+export function bindSettingsEvents({ renderTopBar, renderItems, renderSidebar, refreshStatus }) {
   const syncButton = $("btn-sync-now");
   const dialog = $("remote-password-dialog");
   const passwordForm = $("remote-password-form");
@@ -135,36 +135,35 @@ export function bindSettingsEvents({ renderTopBar, renderItems, refreshStatus })
   });
 
   $('btn-import-chrome').addEventListener('click', () => $('file-chrome-csv').click());
-  $('file-chrome-csv').addEventListener('change', async e => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    const btn = $('btn-import-chrome');
+  $('file-chrome-csv').addEventListener('change', async event => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    const button = $('btn-import-chrome');
+    if (!file || button.disabled || !state.status?.unlocked) return;
+    const session = getSessionSignal();
     const box = $('chrome-import-result');
-    btn.disabled = true;
-    btn.textContent = '导入中...';
+    const tag = $('import-chrome-tag').value.trim();
+    button.disabled = true;
+    button.textContent = '导入中…';
     box.className = 'status-box';
-    box.textContent = `正在解析并加密导入 ${file.name}...`;
-    box.classList.remove('hidden');
+    box.textContent = '正在读取并加密导入 ' + file.name + '…';
     try {
-      const csvText = await file.text();
-      const tag = $('import-chrome-tag').value.trim();
-      const res = await api('/api/items/import-chrome', { csvText, tag });
-      if (res.items) state.items = res.items;
-      state.status = res.status;
+      const csvText = await readChromeCsv(file, state.status?.csvImportMaxBytes);
+      if (session.aborted || !state.status?.unlocked) return;
+      const result = await api('/api/items/import-chrome', { csvText, tag });
+      state.items = result.items;
+      state.status = result.status;
       renderTopBar();
-      renderItems();
-      box.className = 'status-box ok';
-      box.textContent = `导入完成：新增 ${res.imported} 条，跳过重复 ${res.skippedDuplicates} 条。请点击右上角“同步 GitHub”，并立即 Shift + Delete 彻底删除本地明文 CSV 文件。`;
-      showToast(res.imported > 0 ? `成功导入 ${res.imported} 条 Chrome 密码` : '未发现新密码（已跳过全部重复项）');
+      renderSidebar();
+      showChromeImportResult(box, result);
     } catch (error) {
-      if (error.name === 'AbortError') return;
+      if (error.name === 'AbortError' || session.aborted || !state.status?.unlocked) return;
       box.className = 'status-box err';
       box.textContent = error.message;
       showToast(error.message, 'err');
     } finally {
-      btn.disabled = false;
-      btn.textContent = '选择 CSV 并导入';
+      button.disabled = false;
+      button.textContent = '选择 CSV 并导入';
     }
   });
 
@@ -204,6 +203,47 @@ export function bindSettingsEvents({ renderTopBar, renderItems, refreshStatus })
       showToast(error.message, 'err');
     }
   });
+}
+
+/** Checks the original byte count and decodes the browser export without replacement characters. */
+async function readChromeCsv(file, maxBytes = 4 * 1024 * 1024) {
+  if (file.size > maxBytes) {
+    throw new Error('CSV 文件不能超过 ' + maxBytes / (1024 * 1024) + ' MiB');
+  }
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    throw new Error('CSV 文件不是有效的 UTF-8，请重新从浏览器导出');
+  } finally {
+    bytes.fill(0);
+  }
+}
+
+/** Reports every skipped category and lists rows that still need the source file. */
+function showChromeImportResult(box, result) {
+  const { imported, skippedDuplicates, skippedEmpty, skippedInvalid, skippedNoteConflicts, issues } = result;
+  const requiresReview = issues.length > 0;
+  const empty = imported + skippedDuplicates === 0 && !requiresReview;
+  let heading = '没有新增记录';
+  if (requiresReview) heading = '导入有未处理的记录';
+  else if (empty) heading = 'CSV 中没有可导入的密码记录';
+  else if (imported) heading = '导入完成';
+
+  const lines = [
+    heading,
+    '新增 ' + imported + ' 条，重复 ' + skippedDuplicates + ' 条，空行 ' + skippedEmpty +
+      ' 条，无效 ' + skippedInvalid + ' 条，备注冲突 ' + skippedNoteConflicts + ' 条。'
+  ];
+  if (requiresReview) {
+    lines.push('请保留源 CSV，核对以下记录。');
+    for (const issue of issues) lines.push('第 ' + issue.line + ' 行：' + issue.reason);
+  } else if (!empty) {
+    lines.push('核对导入结果并完成备份后，再删除本机明文 CSV。');
+  }
+  box.className = 'status-box ' + (requiresReview || empty ? 'err' : 'ok');
+  box.textContent = lines.join('\n');
+  showToast(heading, requiresReview || empty ? 'err' : 'ok');
 }
 
 function openSettingsModal() {

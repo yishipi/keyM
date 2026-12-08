@@ -3,6 +3,12 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { KeyMError, record } from './input.js';
 import { createApiMap } from './routes.js';
+import { MAX_CHROME_CSV_REQUEST_BYTES } from './chrome-import.js';
+
+const BODY_LIMITS = Object.freeze({
+  '/api/attachments/upload': 16 * 1024 * 1024,
+  '/api/items/import-chrome': MAX_CHROME_CSV_REQUEST_BYTES
+});
 
 const STATIC_FILES = {
   '/': ['index.html', 'text/html; charset=utf-8'],
@@ -62,11 +68,7 @@ export async function startLocalServer({ directory, port, vault, syncService, ss
         throw new KeyMError('请求接口不存在', { status: 404, code: 'not_found' });
       }
       requireConsoleOrigin(request, origin);
-      const maxBytes = path === '/api/attachments/upload'
-        ? 16 * 1024 * 1024
-        : path === '/api/items/import-chrome'
-          ? 5 * 1024 * 1024
-          : 512 * 1024;
+      const maxBytes = BODY_LIMITS[path] ?? 512 * 1024;
       const input = await readJsonBody(request, maxBytes);
       return sendJson(response, 200, await api.get(path)(input));
     } catch (error) {

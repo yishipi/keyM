@@ -19,6 +19,11 @@ let requestEpoch = 0;
 
 export const sessionEvents = { onLocked: () => {}, onUnauthorized: () => {} };
 
+/** Lets work that starts before an API call observe session invalidation. */
+export function getSessionSignal() {
+  return currentRequest.signal;
+}
+
 /** Discards pending responses from the previous unlocked session. */
 export function invalidateRequests() {
   requestEpoch++;

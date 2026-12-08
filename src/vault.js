@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { parseChromePasswordsCsv, passwordFingerprint } from './chrome-import.js';
+import { MAX_CHROME_CSV_BYTES, parseChromePasswordsCsv, passwordFingerprint } from './chrome-import.js';
 import { createVaultMeta, DEFAULT_KDF, decryptBlob, decryptItem, encryptBlob, encryptItem, gitBlobSha, sha256Hex, unwrapDekFromMeta, wipeBuffer, wrapDekIntoMeta } from './crypto.js';
 import { KeyMError, assertUuid } from './input.js';
 import { attachmentIds, blobPath, buildAttachment, buildItem, fileId, itemPath, revise } from './vault-records.js';
@@ -77,6 +77,7 @@ export class VaultManager {
     const trashCount = entries.filter(item => Boolean(item.deletedAt)).length;
     return {
       initialized: this.initialized, unlocked: this.unlocked,
+      csvImportMaxBytes: MAX_CHROME_CSV_BYTES,
       vaultId: this.meta?.vaultId ?? null, metaUpdatedAt: this.meta?.updatedAt ?? null,
       autoLockMinutes: this.settings.autoLockMinutes, autoLockRemainingSec: this.session.remainingSeconds,
       itemCount: this.unlocked ? entries.length - trashCount : null, trashCount: this.unlocked ? trashCount : null,
@@ -205,44 +206,19 @@ export class VaultManager {
     return this.writeItem(() => buildItem(input, input.id ? this.getItem(input.id) : null));
   }
 
-  /** 批量导入 Chrome / Edge 密码 CSV，按 url+username+password 自动去重并单事务原子落盘。 */
+  /** 校验并批量保存新凭据，将备注冲突和无效行反馈给导入界面。 */
   importChromeCsv(csvText, { tag = 'Chrome' } = {}) {
-    const parsed = parseChromePasswordsCsv(csvText, { tag });
     return this.run(async ({ epoch, assertCurrent }) => {
-      const seen = new Set();
-      for (const existing of this.items.values()) {
-        if (!existing.deletedAt && existing.type === 'password') {
-          seen.add(passwordFingerprint(existing.fields));
-        }
-      }
-
-      const toCreate = [];
-      let skippedDuplicates = 0;
-      for (const rec of parsed.records) {
-        const fp = passwordFingerprint(rec.fields);
-        if (seen.has(fp)) {
-          skippedDuplicates++;
-          continue;
-        }
-        seen.add(fp);
-        toCreate.push(buildItem(rec, null));
-      }
-
-      if (toCreate.length > 0) {
+      const parsed = parseChromePasswordsCsv(csvText, { tag });
+      const staged = preparePasswordImports(this.items.values(), parsed);
+      if (staged.items.length) {
         const key = this.session.key;
-        const changes = toCreate.map(item => [itemPath(item.id), encryptItem(key, item)]);
+        const changes = staged.items.map(item => [itemPath(item.id), encryptItem(key, item)]);
         await this.commit(changes, assertCurrent);
         this.session.assertCurrent(epoch);
-        for (const item of toCreate) this.items.set(item.id, item);
+        for (const item of staged.items) this.items.set(item.id, item);
       }
-
-      return {
-        imported: toCreate.length,
-        skippedDuplicates,
-        skippedEmpty: parsed.skippedEmpty,
-        totalRows: parsed.totalRows,
-        status: this.getStatus()
-      };
+      return { ...staged.summary, status: this.getStatus() };
     }, { unlocked: true, activity: true });
   }
 
@@ -401,6 +377,50 @@ export class VaultManager {
       else this.digests.set(path, digest);
     }
   }
+}
+
+/** Plans the import using active records and earlier rows from the same file. */
+function preparePasswordImports(existingItems, parsed) {
+  const notesByCredential = new Map();
+  for (const item of existingItems) {
+    if (item.deletedAt || item.type !== 'password') continue;
+    const fingerprint = passwordFingerprint(item.fields);
+    const notes = notesByCredential.get(fingerprint) ?? new Set();
+    notes.add(normalizeImportNote(item.fields.notes));
+    notesByCredential.set(fingerprint, notes);
+  }
+
+  const items = [];
+  const issues = [...parsed.issues];
+  let skippedDuplicates = 0;
+  let skippedNoteConflicts = 0;
+  for (const entry of parsed.records) {
+    const fingerprint = passwordFingerprint(entry.fields);
+    const notes = notesByCredential.get(fingerprint);
+    const incomingNote = normalizeImportNote(entry.fields.notes);
+    if (!notes) {
+      items.push(buildItem(entry, null));
+      notesByCredential.set(fingerprint, new Set([incomingNote]));
+    } else if (!incomingNote || notes.has(incomingNote)) {
+      skippedDuplicates++;
+    } else {
+      skippedNoteConflicts++;
+      issues.push({
+        line: entry.line, code: 'note_conflict', reason: '同一凭据已有不同备注，请核对源文件中的备注'
+      });
+    }
+  }
+  issues.sort((a, b) => a.line - b.line);
+  return {
+    items, summary: {
+      imported: items.length, skippedDuplicates, skippedNoteConflicts, skippedInvalid: parsed.issues.length,
+      skippedEmpty: parsed.skippedEmpty, totalRows: parsed.totalRows, issues
+    }
+  };
+}
+
+function normalizeImportNote(value) {
+  return String(value ?? '').replace(/\r\n?/g, '\n');
 }
 
 /** Parses the v1 metadata before using its identity in a sync decision. */

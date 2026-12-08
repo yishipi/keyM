@@ -458,7 +458,7 @@
           <h3>导入 Chrome / Edge 密码 (CSV)</h3>
           <p class="muted small">
             在 Chrome 地址栏打开 <code>chrome://password-manager/settings</code> 导出 CSV，然后在此选择文件批量导入（按网址+用户名+密码自动去重）。
-            导入并同步完成后，请务必 <strong>Shift + Delete 彻底删除</strong>本机明文 CSV 文件。
+            核对导入结果并完成备份后，再删除本机明文 CSV 文件。
           </p>
           <div class="input-row">
             <label class="field grow">
@@ -468,7 +468,7 @@
             <button id="btn-import-chrome" type="button" class="btn btn-secondary align-end">选择 CSV 并导入</button>
             <input id="file-chrome-csv" type="file" accept=".csv,text/csv" class="hidden">
           </div>
-          <div id="chrome-import-result" class="status-box hidden"></div>
+          <div id="chrome-import-result" class="status-box hidden" role="status"></div>
         </section>
 
         <section class="subcard">
