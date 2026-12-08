@@ -1,0 +1,517 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KeyM · 个人加密密钥保险库</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <!-- 会话未授权提示 -->
+  <section id="view-auth-error" class="center-screen hidden">
+    <div class="auth-card">
+      <div class="brand-badge">KeyM</div>
+      <h1>需要一次性授权链接</h1>
+      <p id="auth-error-msg" class="muted">请双击 Windows 系统托盘中的 KeyM 图标，或使用终端输出的一次性链接打开本机控制台。</p>
+      <button id="btn-retry-auth" type="button" class="btn btn-primary">重新检测会话</button>
+    </div>
+  </section>
+
+  <!-- 首次引导：新建保险库 或 换电脑从 GitHub 恢复 -->
+  <section id="view-setup" class="center-screen hidden">
+    <div class="auth-card wide-card">
+      <div class="brand-row">
+        <div class="brand-badge">KeyM</div>
+        <span class="chip">Argon2id + AES-256-GCM</span>
+      </div>
+      <h1>初始化密钥保险库</h1>
+      <p class="muted">所有密钥、SSH 私钥和 2FA 恢复文件都在本机加密后同步，GitHub Private 仓库仅保存随机 UUID 密文。</p>
+
+      <div class="tab-bar">
+        <button id="tab-setup-create" type="button" class="tab-btn active">新建本地保险库</button>
+        <button id="tab-setup-restore" type="button" class="tab-btn">从 GitHub 恢复（换新电脑）</button>
+      </div>
+
+      <form id="form-setup-create" class="stack">
+        <label class="field">
+          <span>设置高强度主密码（至少 10 位，可生成 10 词随机短语）</span>
+          <div class="input-row">
+            <input id="setup-pw" type="password" autocomplete="new-password" minlength="10" required placeholder="请设置唯一主密码，务必牢记">
+            <button id="btn-setup-toggle-pw" type="button" class="btn btn-ghost">显示</button>
+            <button id="btn-setup-gen-pw" type="button" class="btn btn-secondary">生成短语</button>
+          </div>
+        </label>
+        <label class="field">
+          <span>确认主密码</span>
+          <input id="setup-pw-confirm" type="password" autocomplete="new-password" minlength="10" required placeholder="再次输入主密码">
+        </label>
+        <div class="notice">
+          主密码绝不上传且无法找回。建议创建后立即配置 GitHub Private 仓库同步，并将 GitHub 登录凭证与 2FA 恢复码做一份离线纸质备份以防死锁。
+        </div>
+        <button type="submit" class="btn btn-primary btn-lg">创建并解锁保险库</button>
+      </form>
+
+      <form id="form-setup-restore" class="stack hidden">
+        <div class="grid-2">
+          <label class="field">
+            <span>GitHub 用户名 / 组织</span>
+            <input id="restore-owner" type="text" required placeholder="例如 yourname">
+          </label>
+          <label class="field">
+            <span>Private 仓库名</span>
+            <input id="restore-repo" type="text" required placeholder="例如 my-keym-vault">
+          </label>
+        </div>
+        <div class="grid-2">
+          <label class="field">
+            <span>分支名</span>
+            <input id="restore-branch" type="text" value="main" required>
+          </label>
+          <label class="field">
+            <span>Fine-grained PAT（仅需单仓库 Contents 读写）</span>
+            <input id="restore-token" type="password" autocomplete="off" required placeholder="github_pat_...">
+          </label>
+        </div>
+        <label class="field">
+          <span>原保险库主密码</span>
+          <input id="restore-master-password" type="password" autocomplete="current-password" required>
+        </label>
+        <div class="notice">
+          KeyM 先用原主密码验证远端密文，验证通过后才写入本机保险库。
+        </div>
+        <div class="action-row">
+          <button id="btn-restore-test" type="button" class="btn btn-secondary">测试连接</button>
+          <button type="submit" class="btn btn-primary">连接并拉取远程保险库</button>
+        </div>
+        <div id="restore-test-result" class="status-box hidden"></div>
+      </form>
+    </div>
+  </section>
+
+  <!-- 锁定 / 解锁界面 -->
+  <section id="view-unlock" class="center-screen hidden">
+    <div class="auth-card">
+      <div class="brand-row">
+        <div class="brand-badge">KeyM</div>
+        <span id="unlock-repo-chip" class="chip hidden"></span>
+      </div>
+      <h1>保险库已锁定</h1>
+      <p class="muted">输入主密码以在内存中临时解封保险库。锁定或退出后密钥将立即清零。</p>
+      <form id="form-unlock" class="stack">
+        <label class="field">
+          <span>主密码</span>
+          <div class="input-row">
+            <input id="unlock-pw" type="password" autocomplete="current-password" required placeholder="请输入主密码">
+            <button id="btn-unlock-toggle-pw" type="button" class="btn btn-ghost">显示</button>
+          </div>
+        </label>
+        <button type="submit" class="btn btn-primary btn-lg">解锁保险库</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- 主工作台 -->
+  <div id="view-app" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="brand-badge">KeyM</span>
+        <span id="top-sync-pill" class="pill pill-muted">未配置 GitHub 同步</span>
+        <span id="top-lock-countdown" class="pill pill-muted hidden"></span>
+      </div>
+      <div class="topbar-right">
+        <button id="btn-sync-now" type="button" class="btn btn-secondary">同步 GitHub</button>
+        <button id="btn-open-settings" type="button" class="btn btn-ghost">同步与安全设置</button>
+        <button id="btn-lock-now" type="button" class="btn btn-danger-ghost">立即锁定</button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <aside class="sidebar">
+        <div class="sidebar-head">
+          <input id="search-input" type="search" placeholder="搜索标题、账号、主机、标签...">
+          <button id="btn-new-item" type="button" class="btn btn-primary">+ 新建</button>
+        </div>
+
+        <nav id="category-nav" class="category-nav">
+          <button type="button" class="cat-btn active" data-filter="all">全部 <span class="count" id="cnt-all">0</span></button>
+          <button type="button" class="cat-btn" data-filter="favorite">收藏 <span class="count" id="cnt-favorite">0</span></button>
+          <button type="button" class="cat-btn" data-filter="password">登录密码 <span class="count" id="cnt-password">0</span></button>
+          <button type="button" class="cat-btn" data-filter="ssh_key">SSH 密钥 <span class="count" id="cnt-ssh_key">0</span></button>
+          <button type="button" class="cat-btn" data-filter="recovery">2FA 恢复 <span class="count" id="cnt-recovery">0</span></button>
+          <button type="button" class="cat-btn" data-filter="note">安全笔记 <span class="count" id="cnt-note">0</span></button>
+          <button type="button" class="cat-btn" data-filter="trash">回收站 <span class="count" id="cnt-trash">0</span></button>
+        </nav>
+
+        <div id="item-list" class="item-list"></div>
+      </aside>
+
+      <main class="main-panel">
+        <div id="empty-detail" class="empty-state">
+          <h2>选择一个条目，或新建密钥记录</h2>
+          <p class="muted">支持管理网站登录密码、SSH 私钥（可直接上传 .pem/.ppk 并一键导出到 ~/.ssh/）、2FA 恢复码与恢复文件附件、以及安全笔记。</p>
+          <div class="quick-create-grid">
+            <button type="button" class="quick-card" data-quick-type="password">
+              <strong>+ 登录密码</strong>
+              <span>网址、账号、密码、TOTP</span>
+            </button>
+            <button type="button" class="quick-card" data-quick-type="ssh_key">
+              <strong>+ SSH 密钥</strong>
+              <span>私钥、公钥、口令、文件附件</span>
+            </button>
+            <button type="button" class="quick-card" data-quick-type="recovery">
+              <strong>+ 2FA 恢复包</strong>
+              <span>恢复码、二维码/恢复文件附件</span>
+            </button>
+            <button type="button" class="quick-card" data-quick-type="note">
+              <strong>+ 安全笔记</strong>
+              <span>高敏备忘录与任意加密文件</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 条目详情 / 编辑表单 -->
+        <section id="item-detail" class="detail-panel hidden">
+          <div class="detail-header">
+            <div>
+              <span id="detail-type-badge" class="chip"></span>
+              <span id="detail-trash-badge" class="chip chip-danger hidden">已在回收站</span>
+            </div>
+            <div class="action-row">
+              <button id="btn-toggle-fav" type="button" class="btn btn-ghost">☆ 收藏</button>
+              <button id="btn-trash-item" type="button" class="btn btn-danger-ghost hidden">移入回收站</button>
+              <button id="btn-restore-item" type="button" class="btn btn-secondary hidden">移出回收站</button>
+              <button id="btn-purge-item" type="button" class="btn btn-danger hidden">彻底删除</button>
+            </div>
+          </div>
+
+          <form id="form-item" class="stack">
+            <div class="grid-2">
+              <label class="field">
+                <span>标题</span>
+                <input id="item-title" type="text" required maxlength="160" placeholder="例如 GitHub 主号 / 生产服务器 SSH">
+              </label>
+              <label class="field">
+                <span>标签（用逗号分隔）</span>
+                <input id="item-tags" type="text" placeholder="例如 工作, 生产, 核心">
+              </label>
+            </div>
+
+            <!-- 登录密码字段 -->
+            <div id="fields-password" class="stack type-fields hidden">
+              <div class="grid-2">
+                <label class="field">
+                  <span>用户名 / 邮箱</span>
+                  <div class="input-row">
+                    <input id="pw-username" type="text" placeholder="name@example.com">
+                    <button type="button" class="btn btn-ghost" data-copy-target="pw-username">复制</button>
+                  </div>
+                </label>
+                <label class="field">
+                  <span>网址</span>
+                  <input id="pw-url" type="text" placeholder="https://...">
+                </label>
+              </div>
+              <label class="field">
+                <span>密码</span>
+                <div class="input-row">
+                  <input id="pw-password" type="password" autocomplete="new-password" placeholder="输入或生成高强度密码">
+                  <button type="button" class="btn btn-ghost" data-toggle-secret="pw-password">显示</button>
+                  <button type="button" class="btn btn-ghost" data-copy-target="pw-password">复制</button>
+                  <button id="btn-gen-item-pw" type="button" class="btn btn-secondary">随机生成</button>
+                </div>
+              </label>
+              <label class="field">
+                <span>TOTP 密钥（可选，支持 Base32 或 otpauth://totp/...）</span>
+                <div class="input-row">
+                  <input id="pw-totp" type="password" autocomplete="off" placeholder="JBSWY3DPEHPK3PXP">
+                  <button type="button" class="btn btn-ghost" data-toggle-secret="pw-totp">显示</button>
+                </div>
+              </label>
+              <label class="field">
+                <span>备注</span>
+                <textarea id="pw-notes" rows="3" placeholder="安全问题、备用说明等"></textarea>
+              </label>
+            </div>
+
+            <!-- SSH 密钥字段 -->
+            <div id="fields-ssh_key" class="stack type-fields hidden">
+              <div class="grid-2">
+                <label class="field">
+                  <span>SSH 别名 Host（供 ssh/git/VS Code 调用，如 github-work）</span>
+                  <input id="ssh-alias" type="text" placeholder="留空则默认使用下方主机名">
+                </label>
+                <label class="field">
+                  <span>主机 HostName / IP</span>
+                  <input id="ssh-host" type="text" placeholder="github.com 或 10.0.0.12">
+                </label>
+              </div>
+              <div class="grid-3">
+                <label class="field">
+                  <span>SSH 用户名</span>
+                  <input id="ssh-username" type="text" placeholder="root / git">
+                </label>
+                <label class="field">
+                  <span>端口</span>
+                  <input id="ssh-port" type="text" placeholder="22">
+                </label>
+                <label class="field">
+                  <span>密钥算法</span>
+                  <input id="ssh-type" type="text" placeholder="ed25519">
+                </label>
+              </div>
+              <label class="field">
+                <span>私钥内容（可直接粘贴，或从本地 .pem / id_ed25519 / .ppk 读取）</span>
+                <div class="action-row compact-row">
+                  <button id="btn-load-ssh-file" type="button" class="btn btn-secondary">从本地读取私钥文本</button>
+                  <input id="file-ssh-loader" type="file" class="hidden">
+                  <button type="button" class="btn btn-ghost" data-copy-target="ssh-private">复制私钥</button>
+                </div>
+                <textarea id="ssh-private" rows="6" class="mono" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+              </label>
+              <label class="field">
+                <span>公钥（可选）</span>
+                <div class="input-row">
+                  <input id="ssh-public" type="text" class="mono" placeholder="ssh-ed25519 AAAA...">
+                  <button type="button" class="btn btn-ghost" data-copy-target="ssh-public">复制</button>
+                </div>
+              </label>
+              <label class="field">
+                <span>私钥口令 Passphrase（可选）</span>
+                <div class="input-row">
+                  <input id="ssh-passphrase" type="password" autocomplete="off">
+                  <button type="button" class="btn btn-ghost" data-toggle-secret="ssh-passphrase">显示</button>
+                  <button type="button" class="btn btn-ghost" data-copy-target="ssh-passphrase">复制</button>
+                </div>
+              </label>
+              <label class="field">
+                <span>备注</span>
+                <textarea id="ssh-notes" rows="2"></textarea>
+              </label>
+            </div>
+
+            <!-- 2FA 恢复包字段 -->
+            <div id="fields-recovery" class="stack type-fields hidden">
+              <div class="grid-2">
+                <label class="field">
+                  <span>所属服务</span>
+                  <input id="rec-service" type="text" placeholder="例如 GitHub / Google / Cloudflare">
+                </label>
+                <label class="field">
+                  <span>账号 / 邮箱</span>
+                  <input id="rec-account" type="text" placeholder="you@example.com">
+                </label>
+              </div>
+              <label class="field">
+                <span>2FA 恢复码（每行一个）</span>
+                <div class="action-row compact-row">
+                  <button id="btn-load-recovery-file" type="button" class="btn btn-secondary">从本地读取恢复码文本</button>
+                  <input id="file-recovery-loader" type="file" class="hidden">
+                  <button type="button" class="btn btn-ghost" data-copy-target="rec-codes">复制全部恢复码</button>
+                </div>
+                <textarea id="rec-codes" rows="5" class="mono" placeholder="粘贴一次性恢复码，也可在下方直接上传原始恢复文件/二维码图片"></textarea>
+              </label>
+              <label class="field">
+                <span>TOTP 密钥（可选）</span>
+                <div class="input-row">
+                  <input id="rec-totp" type="password" autocomplete="off" placeholder="Base32 或 otpauth://totp/...">
+                  <button type="button" class="btn btn-ghost" data-toggle-secret="rec-totp">显示</button>
+                </div>
+              </label>
+              <label class="field">
+                <span>备注</span>
+                <textarea id="rec-notes" rows="2"></textarea>
+              </label>
+            </div>
+
+            <!-- 安全笔记字段 -->
+            <div id="fields-note" class="stack type-fields hidden">
+              <label class="field">
+                <span>加密笔记内容</span>
+                <textarea id="note-content" rows="10" placeholder="存放任意敏感文本、许可证密钥、应急步骤等"></textarea>
+              </label>
+            </div>
+
+            <div class="action-row">
+              <button type="submit" class="btn btn-primary">保存加密条目</button>
+              <span id="detail-updated-at" class="muted small"></span>
+            </div>
+          </form>
+
+          <!-- 实时 TOTP 验证码卡片 -->
+          <div id="totp-box" class="subcard hidden">
+            <div class="subcard-head">
+              <h3>实时 2FA 动态验证码 (TOTP)</h3>
+              <span id="totp-timer" class="chip">30s</span>
+            </div>
+            <div class="totp-row">
+              <code id="totp-code" class="totp-code">------</code>
+              <button id="btn-copy-totp" type="button" class="btn btn-secondary">复制验证码</button>
+            </div>
+          </div>
+
+          <!-- SSH 导出与 ~/.ssh/config 自动配置面板 -->
+          <div id="ssh-export-box" class="subcard hidden">
+            <div class="subcard-head">
+              <h3>导出到 ~/.ssh/ 并自动配置 ~/.ssh/config</h3>
+              <span class="muted small">支持 ssh / git / VS Code Remote-SSH 直接调用</span>
+            </div>
+            <div class="grid-2">
+              <label class="field">
+                <span>导出私钥文件名</span>
+                <input id="ssh-export-name" type="text" placeholder="例如 id_ed25519_prod">
+              </label>
+              <label class="field">
+                <span>~/.ssh/config 的 Host 别名</span>
+                <input id="ssh-export-alias" type="text" placeholder="例如 prod-server 或 github-personal">
+              </label>
+            </div>
+            <div class="action-row">
+              <label class="checkbox-inline">
+                <input id="ssh-export-config" type="checkbox" checked>
+                <span>同时写入/更新 ~/.ssh/config（自动添加 IdentitiesOnly yes）</span>
+              </label>
+              <label class="checkbox-inline">
+                <input id="ssh-export-overwrite" type="checkbox">
+                <span>允许覆盖同名私钥</span>
+              </label>
+            </div>
+            <div class="action-row">
+              <button id="btn-ssh-export" type="button" class="btn btn-primary">导出并配置</button>
+              <button id="btn-ssh-copy-cmd" type="button" class="btn btn-secondary hidden">复制 ssh 命令</button>
+              <button id="btn-ssh-remove-config" type="button" class="btn btn-danger-ghost hidden">从 ~/.ssh/config 移除</button>
+            </div>
+            <div id="ssh-config-status" class="status-box hidden"></div>
+          </div>
+
+          <!-- 加密附件管理（适用于 .pem/.ppk、2FA 恢复文件、二维码截图、PDF 等） -->
+          <div id="attachments-box" class="subcard hidden">
+            <div class="subcard-head">
+              <h3>加密文件附件（独立 AES-256-GCM 密文块，单文件上限 10 MB）</h3>
+              <div>
+                <button id="btn-upload-attachment" type="button" class="btn btn-secondary">+ 上传本地文件</button>
+                <input id="file-attachment-input" type="file" multiple class="hidden">
+              </div>
+            </div>
+            <div id="attachments-list" class="attachments-list"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- 同步与安全设置弹窗 -->
+  <div id="modal-settings" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>同步与安全设置</h2>
+        <button id="btn-close-settings" type="button" class="btn btn-ghost">关闭</button>
+      </div>
+
+      <div class="modal-body stack">
+        <section class="subcard">
+          <h3>GitHub Private 仓库同步（REST API + Fine-grained PAT）</h3>
+          <p class="muted small">
+            请在 GitHub 创建一个 <strong>Private 仓库</strong>，并生成仅授权该仓库 <code>Contents: Read and write</code> 的 Fine-grained PAT。
+            PAT 经 Windows DPAPI 加密缓存在本机，绝不上传 GitHub；换新电脑时在 GitHub 重新生成 PAT 并输入原主密码即可恢复全部数据。
+          </p>
+          <form id="form-github-config" class="stack">
+            <div class="grid-2">
+              <label class="field">
+                <span>GitHub 用户名 / 组织</span>
+                <input id="gh-owner" type="text" required placeholder="yourname">
+              </label>
+              <label class="field">
+                <span>Private 仓库名</span>
+                <input id="gh-repo" type="text" required placeholder="my-keym-vault">
+              </label>
+            </div>
+            <div class="grid-2">
+              <label class="field">
+                <span>分支名</span>
+                <input id="gh-branch" type="text" value="main" required>
+              </label>
+              <label class="field">
+                <span>Fine-grained PAT（留空则保留本机已存令牌）</span>
+                <input id="gh-token" type="password" autocomplete="off" placeholder="github_pat_...">
+              </label>
+            </div>
+            <div class="action-row">
+              <button id="btn-gh-test" type="button" class="btn btn-secondary">测试连接</button>
+              <button type="submit" class="btn btn-primary">保存配置</button>
+              <button id="btn-gh-clear-token" type="button" class="btn btn-danger-ghost">清除本机 PAT</button>
+            </div>
+            <div id="gh-test-result" class="status-box hidden"></div>
+          </form>
+        </section>
+
+        <section class="subcard">
+          <h3>自动锁定策略</h3>
+          <form id="form-auto-lock" class="input-row">
+            <label class="field grow">
+              <span>闲置自动锁定时间（分钟，0 表示不自动锁定）</span>
+              <input id="setting-autolock" type="number" min="0" max="1440" value="10">
+            </label>
+            <button type="submit" class="btn btn-secondary align-end">保存</button>
+          </form>
+        </section>
+
+        <section class="subcard">
+          <h3>修改主密码 / 轮换数据密钥</h3>
+          <p class="muted small">普通改密复用数据密钥。GitHub 的历史提交仍保留旧密文和旧密钥封装。</p>
+          <form id="form-change-password" class="stack">
+            <label class="field">
+              <span>当前主密码</span>
+              <input id="cp-current" type="password" autocomplete="current-password" required>
+            </label>
+            <div class="grid-2">
+              <label class="field">
+                <span>新主密码（至少 10 位）</span>
+                <input id="cp-new" type="password" autocomplete="new-password" minlength="10" required>
+              </label>
+              <label class="field">
+                <span>确认新主密码</span>
+                <input id="cp-confirm" type="password" autocomplete="new-password" minlength="10" required>
+              </label>
+            </div>
+            <label class="checkbox-inline">
+              <input id="cp-rotate-dek" type="checkbox">
+              <span>同时轮换数据密钥并重加密当前密文</span>
+            </label>
+            <button type="submit" class="btn btn-primary">更新主密码</button>
+          </form>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- 附件安全预览弹窗 -->
+  <div id="modal-preview" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="preview-title">文件预览</h2>
+        <button id="btn-close-preview" type="button" class="btn btn-ghost">关闭</button>
+      </div>
+      <div id="preview-body" class="preview-body"></div>
+    </div>
+  </div>
+
+  <dialog id="remote-password-dialog" class="remote-password-dialog">
+    <form id="remote-password-form" class="stack">
+      <h2>验证远端保险库</h2>
+      <p class="muted">请输入远端快照所用的主密码。验证通过后会合并本地修改。</p>
+      <label class="field"><span>远端主密码</span>
+        <input id="remote-master-password" type="password" autocomplete="current-password" aria-describedby="remote-password-error" required autofocus>
+      </label>
+      <div id="remote-password-error" class="status-box err hidden" role="alert"></div>
+      <div class="action-row">
+        <button id="btn-remote-password-submit" type="submit" class="btn btn-primary">验证并合并</button>
+        <button id="btn-remote-password-cancel" type="button" class="btn btn-secondary">取消</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

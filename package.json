@@ -1,0 +1,16 @@
+{
+  "name": "keym",
+  "version": "1.0.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "description": "个人加密密钥管理器（Argon2id + AES-256-GCM + GitHub Private 仓库同步）",
+  "engines": {
+    "node": ">=24.7.0"
+  },
+  "scripts": {
+    "start": "node src/main.js",
+    "test": "node --test",
+    "publish:win": "powershell -ExecutionPolicy Bypass -File scripts/publish-windows.ps1"
+  }
+}

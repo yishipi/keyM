@@ -1,0 +1,5 @@
+artifacts/
+desktop/bin/
+desktop/obj/
+.keym-data/
+*.log
