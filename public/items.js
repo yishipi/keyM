@@ -111,6 +111,20 @@ function currentItem() {
   return view.selectedId ? state.items.find(i => i.id === view.selectedId) ?? null : null;
 }
 
+function syncTypeFields(isDraft, type) {
+  $('detail-type-badge').textContent = isDraft ? `新建 · ${TYPE_LABELS[type]}` : TYPE_LABELS[type];
+  $('draft-type-picker').classList.toggle('hidden', !isDraft);
+  $('btn-cancel-draft').classList.toggle('hidden', !isDraft);
+  for (const btn of $('draft-type-picker').querySelectorAll('[data-draft-type]')) {
+    const active = btn.dataset.draftType === type;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  }
+  for (const t of Object.keys(TYPE_LABELS)) {
+    $(`fields-${t}`).classList.toggle('hidden', t !== type);
+  }
+}
+
 export function renderDetail() {
   clearTotpTimer();
   const item = currentItem();
@@ -123,7 +137,7 @@ export function renderDetail() {
 
   $('empty-detail').classList.add('hidden');
   $('item-detail').classList.remove('hidden');
-  $('detail-type-badge').textContent = item ? TYPE_LABELS[type] : `新建 · ${TYPE_LABELS[type]}`;
+  syncTypeFields(!item, type);
 
   const inTrash = Boolean(item?.deletedAt);
   $('detail-trash-badge').classList.toggle('hidden', !inTrash);
@@ -137,10 +151,6 @@ export function renderDetail() {
   $('item-title').value = item?.title ?? '';
   $('item-tags').value = (item?.tags ?? []).join(', ');
   $('detail-updated-at').textContent = item ? `上次更新：${new Date(item.updatedAt).toLocaleString()}` : '保存后即可上传加密附件或导出 SSH';
-
-  for (const t of Object.keys(TYPE_LABELS)) {
-    $(`fields-${t}`).classList.toggle('hidden', t !== type);
-  }
 
   for (const button of document.querySelectorAll('[data-toggle-secret]')) setSecretVisibility(button, false);
 
@@ -517,6 +527,23 @@ export function bindItemEvents(onStatus) {
   }
 
   // 详情页交互
+  $('draft-type-picker').addEventListener('click', e => {
+    const btn = e.target.closest('[data-draft-type]');
+    if (!btn || currentItem()) return;
+    const nextType = btn.dataset.draftType;
+    if (!Object.hasOwn(TYPE_LABELS, nextType) || nextType === view.draftType) return;
+    view.draftType = nextType;
+    syncTypeFields(true, nextType);
+  });
+
+  $('btn-cancel-draft').addEventListener('click', () => {
+    if (currentItem()) return;
+    view.draftType = null;
+    $('form-item').reset();
+    renderSidebar();
+    renderDetail();
+  });
+
   $('btn-toggle-fav').addEventListener('click', () => {
     view.draftFavorite = !view.draftFavorite;
     $('btn-toggle-fav').textContent = view.draftFavorite ? '★ 已收藏' : '☆ 收藏';

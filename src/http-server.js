@@ -62,7 +62,11 @@ export async function startLocalServer({ directory, port, vault, syncService, ss
         throw new KeyMError('请求接口不存在', { status: 404, code: 'not_found' });
       }
       requireConsoleOrigin(request, origin);
-      const maxBytes = path === '/api/attachments/upload' ? 16 * 1024 * 1024 : 512 * 1024;
+      const maxBytes = path === '/api/attachments/upload'
+        ? 16 * 1024 * 1024
+        : path === '/api/items/import-chrome'
+          ? 5 * 1024 * 1024
+          : 512 * 1024;
       const input = await readJsonBody(request, maxBytes);
       return sendJson(response, 200, await api.get(path)(input));
     } catch (error) {

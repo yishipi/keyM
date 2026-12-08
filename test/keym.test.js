@@ -821,3 +821,63 @@ test('原子写入拒绝覆盖或替换失败时保留原内容并清理暂存�
   assert.equal(await readFile(join(configPath, 'original.txt'), 'utf8'), 'original configuration');
   assert.deepEqual((await readdir(root)).sort(), ['config', 'id_example.pub']);
 });
+
+test('Chrome / Edge 密码 CSV 导入：RFC4180 边界、去重、单事务落盘与 HTTP 接口', async t => {
+  const { parseChromePasswordsCsv } = await import('../src/chrome-import.js');
+  const root = await makeTempDir('keym-chrome-import-');
+  const instance = await startKeyM({ root, port: 0, kdfOptions: FAST_KDF, dpapi: FAKE_DPAPI });
+  t.after(async () => {
+    await instance.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  // 1. 校验非法 CSV 拦截
+  assert.throws(() => parseChromePasswordsCsv('foo,bar\n1,2\n'), err => err.status === 400);
+  assert.throws(() => parseChromePasswordsCsv('name,url,username,password,note\n"unclosed,a,b,c,d'), err => err.status === 400);
+
+  // 2. 通过 HTTP 控制台解锁并导入含 BOM、逗号、转义引号、多行备注与空标题的 CSV
+  const token = new URL(instance.launchUrl).hash.split('=')[1];
+  const { session } = await (await fetch(`${instance.origin}/api/session`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: instance.origin },
+    body: JSON.stringify({ token })
+  })).json();
+  const post = (path, body) => fetch(`${instance.origin}${path}`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${session}`, 'Content-Type': 'application/json', Origin: instance.origin },
+    body: JSON.stringify(body)
+  });
+
+  assert.equal((await post('/api/vault/create', { masterPassword: 'ChromeImportPass!2026' })).status, 200);
+
+  const csv = '\uFEFFname,url,username,password,note\r\n' +
+    '"GitHub, Main",https://github.com/login,alice@example.com,"p""w,123","第一行备注\n第二行备注"\r\n' +
+    ',https://accounts.google.com/signin,bob@example.com,GooglePass!88,\r\n' +
+    '"GitHub, Main",https://github.com/login,alice@example.com,"p""w,123",duplicate-in-same-csv\r\n' +
+    ',,,,\r\n';
+
+  const firstRes = await post('/api/items/import-chrome', { csvText: csv, tag: 'Chrome' });
+  assert.equal(firstRes.status, 200);
+  const first = await firstRes.json();
+  assert.equal(first.imported, 2);
+  assert.equal(first.skippedDuplicates, 1);
+  assert.equal(first.skippedEmpty, 1);
+
+  const githubItem = first.items.find(i => i.title === 'GitHub, Main');
+  const googleItem = first.items.find(i => i.title === 'accounts.google.com');
+  assert.ok(githubItem && googleItem);
+  assert.equal(githubItem.fields.password, 'p"w,123');
+  assert.equal(githubItem.fields.notes, '第一行备注\n第二行备注');
+  assert.deepEqual(githubItem.tags, ['Chrome']);
+
+  // 3. 重复导入同一份 CSV 应全部判重跳过
+  const secondRes = await post('/api/items/import-chrome', { csvText: csv, tag: 'Chrome' });
+  const second = await secondRes.json();
+  assert.equal(second.imported, 0);
+  assert.equal(second.skippedDuplicates, 3);
+
+  // 4. 锁定后重新解锁，确认批量事务已完整持久化
+  await post('/api/vault/lock', {});
+  const unlockRes = await (await post('/api/vault/unlock', { masterPassword: 'ChromeImportPass!2026' })).json();
+  assert.equal(unlockRes.items.length, 2);
+});

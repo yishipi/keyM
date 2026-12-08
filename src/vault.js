@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { parseChromePasswordsCsv, passwordFingerprint } from './chrome-import.js';
 import { createVaultMeta, DEFAULT_KDF, decryptBlob, decryptItem, encryptBlob, encryptItem, gitBlobSha, sha256Hex, unwrapDekFromMeta, wipeBuffer, wrapDekIntoMeta } from './crypto.js';
 import { KeyMError, assertUuid } from './input.js';
 import { attachmentIds, blobPath, buildAttachment, buildItem, fileId, itemPath, revise } from './vault-records.js';
@@ -202,6 +203,47 @@ export class VaultManager {
 
   saveItem(input) {
     return this.writeItem(() => buildItem(input, input.id ? this.getItem(input.id) : null));
+  }
+
+  /** 批量导入 Chrome / Edge 密码 CSV，按 url+username+password 自动去重并单事务原子落盘。 */
+  importChromeCsv(csvText, { tag = 'Chrome' } = {}) {
+    const parsed = parseChromePasswordsCsv(csvText, { tag });
+    return this.run(async ({ epoch, assertCurrent }) => {
+      const seen = new Set();
+      for (const existing of this.items.values()) {
+        if (!existing.deletedAt && existing.type === 'password') {
+          seen.add(passwordFingerprint(existing.fields));
+        }
+      }
+
+      const toCreate = [];
+      let skippedDuplicates = 0;
+      for (const rec of parsed.records) {
+        const fp = passwordFingerprint(rec.fields);
+        if (seen.has(fp)) {
+          skippedDuplicates++;
+          continue;
+        }
+        seen.add(fp);
+        toCreate.push(buildItem(rec, null));
+      }
+
+      if (toCreate.length > 0) {
+        const key = this.session.key;
+        const changes = toCreate.map(item => [itemPath(item.id), encryptItem(key, item)]);
+        await this.commit(changes, assertCurrent);
+        this.session.assertCurrent(epoch);
+        for (const item of toCreate) this.items.set(item.id, item);
+      }
+
+      return {
+        imported: toCreate.length,
+        skippedDuplicates,
+        skippedEmpty: parsed.skippedEmpty,
+        totalRows: parsed.totalRows,
+        status: this.getStatus()
+      };
+    }, { unlocked: true, activity: true });
   }
 
   setItemDeleted(id, deleted) {

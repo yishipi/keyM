@@ -5,6 +5,9 @@ export function closeSettings() {
   $("modal-settings").classList.add("hidden");
   $("form-github-config").reset();
   $("form-change-password").reset();
+  $("file-chrome-csv").value = "";
+  $("chrome-import-result").classList.add("hidden");
+  $("chrome-import-result").textContent = "";
   if ($("remote-password-dialog").open) $("remote-password-dialog").close();
   resetRemotePasswordForm();
 }
@@ -131,6 +134,40 @@ export function bindSettingsEvents({ renderTopBar, renderItems, refreshStatus })
     }
   });
 
+  $('btn-import-chrome').addEventListener('click', () => $('file-chrome-csv').click());
+  $('file-chrome-csv').addEventListener('change', async e => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const btn = $('btn-import-chrome');
+    const box = $('chrome-import-result');
+    btn.disabled = true;
+    btn.textContent = '导入中...';
+    box.className = 'status-box';
+    box.textContent = `正在解析并加密导入 ${file.name}...`;
+    box.classList.remove('hidden');
+    try {
+      const csvText = await file.text();
+      const tag = $('import-chrome-tag').value.trim();
+      const res = await api('/api/items/import-chrome', { csvText, tag });
+      if (res.items) state.items = res.items;
+      state.status = res.status;
+      renderTopBar();
+      renderItems();
+      box.className = 'status-box ok';
+      box.textContent = `导入完成：新增 ${res.imported} 条，跳过重复 ${res.skippedDuplicates} 条。请点击右上角“同步 GitHub”，并立即 Shift + Delete 彻底删除本地明文 CSV 文件。`;
+      showToast(res.imported > 0 ? `成功导入 ${res.imported} 条 Chrome 密码` : '未发现新密码（已跳过全部重复项）');
+    } catch (error) {
+      if (error.name === 'AbortError') return;
+      box.className = 'status-box err';
+      box.textContent = error.message;
+      showToast(error.message, 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '选择 CSV 并导入';
+    }
+  });
+
   $('form-auto-lock').addEventListener('submit', async e => {
     e.preventDefault();
     try {
@@ -176,6 +213,7 @@ function openSettingsModal() {
   $('gh-branch').value = gh.branch || 'main';
   $('gh-token').value = '';
   $('gh-test-result').classList.add('hidden');
+  $('chrome-import-result').classList.add('hidden');
   $('setting-autolock').value = String(state.status?.autoLockMinutes ?? 10);
   $('modal-settings').classList.remove('hidden');
 }

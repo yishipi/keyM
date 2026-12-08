@@ -35,6 +35,13 @@ export function createApiMap({ vault, syncService, sshDir }) {
       item: await vault.saveItem(input),
       status: await vault.getStatus()
     })],
+    ['/api/items/import-chrome', async input => {
+      const result = await vault.importChromeCsv(input.csvText, { tag: input.tag ?? 'Chrome' });
+      return {
+        ...result,
+        items: vault.listItems({ includeDeleted: true })
+      };
+    }],
     ['/api/items/delete', async input => ({
       item: await vault.setItemDeleted(input.id, Boolean(input.deleted)),
       status: await vault.getStatus()
